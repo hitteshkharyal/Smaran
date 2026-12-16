@@ -13,6 +13,7 @@ import type {
   UserSettingsPublic,
   UserSettingsUpdate,
 } from './types';
+import { getClientSecrets } from './utils/clientSecrets';
 
 const TOKEN_STORAGE_KEY = 'smart_mailer_token';
 const API_BASE = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/+$/, '') || '';
@@ -28,12 +29,16 @@ export function setAuthToken(token: string | null): void {
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const token = getAuthToken();
+  const secrets = getClientSecrets();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...((options?.headers as Record<string, string>) || {}),
   };
   if (token) {
     headers.Authorization = `Bearer ${token}`;
+  }
+  if (Object.keys(secrets).length > 0) {
+    headers['X-Smaran-Client-Secrets'] = JSON.stringify(secrets);
   }
 
   const res = await fetch(`${API_BASE}${path}`, { ...options, headers });

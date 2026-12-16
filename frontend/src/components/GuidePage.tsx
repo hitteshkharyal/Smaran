@@ -122,7 +122,7 @@ export function GuidePage({ theme, onToggleTheme, onBack }: GuidePageProps) {
 
         <div className="flex items-center gap-2 rounded-2xl border border-indigo-200 bg-indigo-50/70 p-4 text-xs text-indigo-800 dark:border-indigo-900 dark:bg-indigo-950/40 dark:text-indigo-300">
           <ShieldCheck className="h-4 w-4 shrink-0" />
-          All credentials entered in the dashboard are stored per-user and never exposed in plain text after saving.
+          Privacy First: Your API keys and mail passwords stay strictly in your browser (local or session-only storage) and are never saved in the database.
         </div>
       </main>
     </div>

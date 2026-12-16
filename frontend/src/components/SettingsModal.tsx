@@ -9,9 +9,17 @@ import {
   AlertCircle,
   Loader2,
   ExternalLink,
+  ShieldCheck,
+  Trash2,
 } from 'lucide-react';
 import { api } from '../api';
 import type { OllamaStatus, UserSettingsPublic } from '../types';
+import {
+  clearClientSecrets,
+  getClientSecrets,
+  isSessionOnlyMode,
+  saveClientSecrets,
+} from '../utils/clientSecrets';
 
 interface SettingsModalProps {
   open: boolean;
@@ -42,12 +50,27 @@ export function SettingsModal({ open, onClose, onOpenGuide, onSaved }: SettingsM
 
   const [ollamaStatus, setOllamaStatus] = useState<OllamaStatus | null>(null);
   const [ollamaBusy, setOllamaBusy] = useState(false);
+  const [sessionOnlySecrets, setSessionOnlySecrets] = useState(() => isSessionOnlyMode());
+  const [hasLocalSecrets, setHasLocalSecrets] = useState({
+    mail_password: false,
+    gmail_client_secret: false,
+    openai_api_key: false,
+    gemini_api_key: false,
+  });
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setMsg(null);
+    const local = getClientSecrets();
+    setHasLocalSecrets({
+      mail_password: Boolean(local.mail_password),
+      gmail_client_secret: Boolean(local.gmail_client_secret),
+      openai_api_key: Boolean(local.openai_api_key),
+      gemini_api_key: Boolean(local.gemini_api_key),
+    });
+    setSessionOnlySecrets(isSessionOnlyMode());
     api.getSettings().then((s) => {
       setSettings(s);
       setMailProvider(s.mail_provider);
@@ -92,6 +115,24 @@ export function SettingsModal({ open, onClose, onOpenGuide, onSaved }: SettingsM
     setSaving(true);
     setMsg(null);
     try {
+      // Save secrets ONLY in the client's browser (never sent to database)
+      const nextLocal = saveClientSecrets(
+        {
+          ...(mailPassword ? { mail_password: mailPassword } : {}),
+          ...(gmailClientSecret ? { gmail_client_secret: gmailClientSecret } : {}),
+          ...(openaiKey ? { openai_api_key: openaiKey } : {}),
+          ...(geminiKey ? { gemini_api_key: geminiKey } : {}),
+        },
+        sessionOnlySecrets,
+      );
+      setHasLocalSecrets({
+        mail_password: Boolean(nextLocal.mail_password),
+        gmail_client_secret: Boolean(nextLocal.gmail_client_secret),
+        openai_api_key: Boolean(nextLocal.openai_api_key),
+        gemini_api_key: Boolean(nextLocal.gemini_api_key),
+      });
+
+      // Save ONLY non-secret preferences to the database
       const updated = await api.updateSettings({
         mail_provider: mailProvider,
         imap_host: imapHost,
@@ -99,23 +140,22 @@ export function SettingsModal({ open, onClose, onOpenGuide, onSaved }: SettingsM
         smtp_host: smtpHost,
         smtp_port: Number(smtpPort),
         mail_username: mailUsername,
-        ...(mailPassword ? { mail_password: mailPassword } : {}),
         gmail_client_id: gmailClientId,
-        ...(gmailClientSecret ? { gmail_client_secret: gmailClientSecret } : {}),
         llm_provider: llmProvider,
         ollama_base_url: ollamaBaseUrl,
         ollama_model: ollamaModel,
         openai_model: openaiModel || 'gpt-4o-mini',
         gemini_model: geminiModel || 'gemini-2.5-flash',
-        ...(openaiKey ? { openai_api_key: openaiKey } : {}),
-        ...(geminiKey ? { gemini_api_key: geminiKey } : {}),
       });
       setSettings(updated);
       setMailPassword('');
       setGmailClientSecret('');
       setOpenaiKey('');
       setGeminiKey('');
-      setMsg({ type: 'ok', text: 'Settings saved! You can now click Sync Inbox to use your configuration.' });
+      setMsg({
+        type: 'ok',
+        text: 'Saved! Preferences synced to account; API keys & passwords kept strictly in your browser.',
+      });
       onSaved();
     } catch (err) {
       setMsg({ type: 'err', text: err instanceof Error ? err.message : 'Failed to save settings' });
@@ -126,16 +166,30 @@ export function SettingsModal({ open, onClose, onOpenGuide, onSaved }: SettingsM
 
   const handleAuthorizeGmail = async () => {
     try {
+      saveClientSecrets(
+        { ...(gmailClientSecret ? { gmail_client_secret: gmailClientSecret } : {}) },
+        sessionOnlySecrets,
+      );
       await api.updateSettings({
         mail_provider: 'gmail',
         gmail_client_id: gmailClientId,
-        ...(gmailClientSecret ? { gmail_client_secret: gmailClientSecret } : {}),
       });
       const { url } = await api.getGmailAuthUrl();
       window.location.href = url;
     } catch (err) {
       setMsg({ type: 'err', text: err instanceof Error ? err.message : 'Failed to start Gmail OAuth' });
     }
+  };
+
+  const handleClearSecrets = () => {
+    clearClientSecrets();
+    setHasLocalSecrets({
+      mail_password: false,
+      gmail_client_secret: false,
+      openai_api_key: false,
+      gemini_api_key: false,
+    });
+    setMsg({ type: 'ok', text: 'All API keys and mail passwords cleared from this browser.' });
   };
 
   return (
@@ -154,6 +208,34 @@ export function SettingsModal({ open, onClose, onOpenGuide, onSaved }: SettingsM
           >
             <X className="h-5 w-5" />
           </button>
+        </div>
+
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+            <span>
+              <strong>Browser-Only Secrets:</strong> API keys &amp; mail passwords stay in your browser and are{' '}
+              <strong>never stored in the database</strong>.
+            </span>
+          </div>
+          <div className="flex items-center gap-3">
+            <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium">
+              <input
+                type="checkbox"
+                checked={sessionOnlySecrets}
+                onChange={(e) => setSessionOnlySecrets(e.target.checked)}
+                className="rounded border-emerald-400"
+              />
+              Session-only
+            </label>
+            <button
+              type="button"
+              onClick={handleClearSecrets}
+              className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-slate-900 dark:text-emerald-300"
+            >
+              <Trash2 className="h-3 w-3" /> Clear Secrets
+            </button>
+          </div>
         </div>
 
         {msg && (
@@ -263,13 +345,13 @@ export function SettingsModal({ open, onClose, onOpenGuide, onSaved }: SettingsM
                 </div>
                 <div>
                   <label className="text-xs font-medium">
-                    App Password / Secret {settings?.has_mail_password ? '(Saved)' : ''}
+                    App Password / Secret {hasLocalSecrets.mail_password ? '(Saved in browser)' : ''}
                   </label>
                   <input
                     type="password"
                     value={mailPassword}
                     onChange={(e) => setMailPassword(e.target.value)}
-                    placeholder={settings?.has_mail_password ? '•••••••••••• (leave blank to keep)' : '16-char app password'}
+                    placeholder={hasLocalSecrets.mail_password ? '•••••••••••• (leave blank to keep)' : '16-char app password'}
                     className="mt-1 h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs dark:border-slate-700 dark:bg-slate-800"
                   />
                 </div>
@@ -291,13 +373,13 @@ export function SettingsModal({ open, onClose, onOpenGuide, onSaved }: SettingsM
                   </div>
                   <div>
                     <label className="text-xs font-medium">
-                      Gmail Client Secret {settings?.has_gmail_client_secret ? '(Saved)' : ''}
+                      Gmail Client Secret {hasLocalSecrets.gmail_client_secret ? '(Saved in browser)' : ''}
                     </label>
                     <input
                       type="password"
                       value={gmailClientSecret}
                       onChange={(e) => setGmailClientSecret(e.target.value)}
-                      placeholder={settings?.has_gmail_client_secret ? '••••••••••••' : 'Client secret'}
+                      placeholder={hasLocalSecrets.gmail_client_secret ? '••••••••••••' : 'Client secret'}
                       className="mt-1 h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs dark:border-slate-700 dark:bg-slate-800"
                     />
                   </div>
@@ -423,13 +505,13 @@ export function SettingsModal({ open, onClose, onOpenGuide, onSaved }: SettingsM
                 </div>
                 <div>
                   <label className="text-xs font-medium">
-                    OpenAI API Key {settings?.has_openai_key ? '(Saved)' : ''}
+                    OpenAI API Key {hasLocalSecrets.openai_api_key ? '(Saved in browser)' : ''}
                   </label>
                   <input
                     type="password"
                     value={openaiKey}
                     onChange={(e) => setOpenaiKey(e.target.value)}
-                    placeholder={settings?.has_openai_key ? '•••••••••••• (leave blank to keep)' : 'sk-...'}
+                    placeholder={hasLocalSecrets.openai_api_key ? '•••••••••••• (leave blank to keep)' : 'sk-...'}
                     className="mt-1 h-9 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs dark:border-slate-700 dark:bg-slate-900"
                   />
                 </div>
@@ -453,13 +535,13 @@ export function SettingsModal({ open, onClose, onOpenGuide, onSaved }: SettingsM
                 </div>
                 <div>
                   <label className="text-xs font-medium">
-                    Gemini API Key {settings?.has_gemini_key ? '(Saved)' : ''}
+                    Gemini API Key {hasLocalSecrets.gemini_api_key ? '(Saved in browser)' : ''}
                   </label>
                   <input
                     type="password"
                     value={geminiKey}
                     onChange={(e) => setGeminiKey(e.target.value)}
-                    placeholder={settings?.has_gemini_key ? '•••••••••••• (leave blank to keep)' : 'AIza...'}
+                    placeholder={hasLocalSecrets.gemini_api_key ? '•••••••••••• (leave blank to keep)' : 'AIza...'}
                     className="mt-1 h-9 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs dark:border-slate-700 dark:bg-slate-900"
                   />
                 </div>

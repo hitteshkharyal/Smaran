@@ -400,9 +400,9 @@ def get_user_settings_raw(user_id: str) -> dict[str, Any]:
             "llm_provider": row["llm_provider"],
             "ollama_base_url": row["ollama_base_url"],
             "ollama_model": row["ollama_model"],
-            "openai_api_key": decrypt_secret(row["openai_api_key_enc"]),
+            "openai_api_key": "",
             "openai_model": row["openai_model"],
-            "gemini_api_key": decrypt_secret(row["gemini_api_key_enc"]),
+            "gemini_api_key": "",
             "gemini_model": row["gemini_model"],
             "mail_provider": row["mail_provider"],
             "imap_host": row["imap_host"],
@@ -410,9 +410,9 @@ def get_user_settings_raw(user_id: str) -> dict[str, Any]:
             "smtp_host": row["smtp_host"],
             "smtp_port": row["smtp_port"],
             "mail_username": row["mail_username"],
-            "mail_password": decrypt_secret(row["mail_password_enc"]),
+            "mail_password": "",
             "gmail_client_id": row["gmail_client_id"],
-            "gmail_client_secret": decrypt_secret(row["gmail_client_secret_enc"]),
+            "gmail_client_secret": "",
             "gmail_token_json": decrypt_secret(row["gmail_token_enc"]),
         }
 
@@ -441,23 +441,9 @@ def get_user_settings_public(user_id: str) -> UserSettingsPublic:
 
 
 def update_user_settings(user_id: str, patch: UserSettingsUpdate) -> UserSettingsPublic:
+    """Persist only non-secret user preferences. API keys and mail passwords stay client-side only."""
     current = get_user_settings_raw(user_id)
     now_iso = datetime.now(timezone.utc).isoformat()
-
-    new_openai_key = (
-        patch.openai_api_key if patch.openai_api_key is not None else current["openai_api_key"]
-    )
-    new_gemini_key = (
-        patch.gemini_api_key if patch.gemini_api_key is not None else current["gemini_api_key"]
-    )
-    new_mail_pw = (
-        patch.mail_password if patch.mail_password is not None else current["mail_password"]
-    )
-    new_gmail_secret = (
-        patch.gmail_client_secret
-        if patch.gmail_client_secret is not None
-        else current["gmail_client_secret"]
-    )
 
     with get_conn() as conn:
         conn.execute(
@@ -466,9 +452,9 @@ def update_user_settings(user_id: str, patch: UserSettingsUpdate) -> UserSetting
                 llm_provider = ?,
                 ollama_base_url = ?,
                 ollama_model = ?,
-                openai_api_key_enc = ?,
+                openai_api_key_enc = '',
                 openai_model = ?,
-                gemini_api_key_enc = ?,
+                gemini_api_key_enc = '',
                 gemini_model = ?,
                 mail_provider = ?,
                 imap_host = ?,
@@ -476,9 +462,9 @@ def update_user_settings(user_id: str, patch: UserSettingsUpdate) -> UserSetting
                 smtp_host = ?,
                 smtp_port = ?,
                 mail_username = ?,
-                mail_password_enc = ?,
+                mail_password_enc = '',
                 gmail_client_id = ?,
-                gmail_client_secret_enc = ?,
+                gmail_client_secret_enc = '',
                 updated_at = ?
             WHERE user_id = ?
             """,
@@ -486,9 +472,7 @@ def update_user_settings(user_id: str, patch: UserSettingsUpdate) -> UserSetting
                 patch.llm_provider if patch.llm_provider is not None else current["llm_provider"],
                 patch.ollama_base_url if patch.ollama_base_url is not None else current["ollama_base_url"],
                 patch.ollama_model if patch.ollama_model is not None else current["ollama_model"],
-                encrypt_secret(new_openai_key),
                 patch.openai_model if patch.openai_model is not None else current["openai_model"],
-                encrypt_secret(new_gemini_key),
                 patch.gemini_model if patch.gemini_model is not None else current["gemini_model"],
                 patch.mail_provider if patch.mail_provider is not None else current["mail_provider"],
                 patch.imap_host if patch.imap_host is not None else current["imap_host"],
@@ -496,9 +480,7 @@ def update_user_settings(user_id: str, patch: UserSettingsUpdate) -> UserSetting
                 patch.smtp_host if patch.smtp_host is not None else current["smtp_host"],
                 patch.smtp_port if patch.smtp_port is not None else current["smtp_port"],
                 patch.mail_username if patch.mail_username is not None else current["mail_username"],
-                encrypt_secret(new_mail_pw),
                 patch.gmail_client_id if patch.gmail_client_id is not None else current["gmail_client_id"],
-                encrypt_secret(new_gmail_secret),
                 now_iso,
                 user_id,
             ),

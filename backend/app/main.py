@@ -1,3 +1,5 @@
+import json
+import time
 from contextlib import asynccontextmanager
 from typing import Optional
 
@@ -35,6 +37,26 @@ from app.services.llm_client import resolve_provider
 from app.services.ollama_service import ensure_ollama_running, get_ollama_status
 
 mock_connector = MockEmailConnector()
+# Short-lived in-memory only OAuth secret cache (never persisted to DB)
+_pending_oauth_secrets: dict[str, tuple[str, str, float]] = {}
+
+
+def _merge_client_secrets(cfg: dict, header_val: Optional[str]) -> dict:
+    """Merge browser-supplied ephemeral secrets into in-memory config for this request only."""
+    if not header_val:
+        return cfg
+    try:
+        secrets_obj = json.loads(header_val)
+        if not isinstance(secrets_obj, dict):
+            return cfg
+        merged = dict(cfg)
+        for field in ("openai_api_key", "gemini_api_key", "mail_password", "gmail_client_secret"):
+            val = secrets_obj.get(field)
+            if isinstance(val, str) and val:
+                merged[field] = val
+        return merged
+    except Exception:
+        return cfg
 
 
 def _extract_bearer(authorization: Optional[str]) -> str:
@@ -101,8 +123,13 @@ def _get_user_connector(user_id: str, cfg: dict, mode_override: Optional[str] = 
     return mock_connector
 
 
-def sync_inbox_for_user(user_id: str, mode_override: Optional[str] = None, max_results: int = 25) -> dict:
-    cfg = database.get_user_settings_raw(user_id)
+def sync_inbox_for_user(
+    user_id: str,
+    mode_override: Optional[str] = None,
+    max_results: int = 25,
+    client_secrets_header: Optional[str] = None,
+) -> dict:
+    cfg = _merge_client_secrets(database.get_user_settings_raw(user_id), client_secrets_header)
     connector = _get_user_connector(user_id, cfg, mode_override)
     raw_emails = connector.fetch_emails(max_results=max_results)
     inserted = 0
@@ -313,10 +340,13 @@ def ollama_auto_start(
 # ------------------------------------------------------------------------------
 
 @app.get("/api/health")
-def health(user: Optional[UserPublic] = Depends(get_optional_user)):
+def health(
+    user: Optional[UserPublic] = Depends(get_optional_user),
+    x_smaran_client_secrets: Optional[str] = Header(default=None),
+):
     if not user:
         return {"status": "ok", "authenticated": False}
-    cfg = database.get_user_settings_raw(user.id)
+    cfg = _merge_client_secrets(database.get_user_settings_raw(user.id), x_smaran_client_secrets)
     emails = database.list_emails(user.id)
     gc = _build_gmail_connector(user.id, cfg)
     return {
@@ -336,8 +366,14 @@ def sync_emails(
     mode: Optional[str] = Query(default=None),
     max_results: int = Query(default=25, ge=1, le=50),
     user: UserPublic = Depends(get_current_user),
+    x_smaran_client_secrets: Optional[str] = Header(default=None),
 ):
-    return sync_inbox_for_user(user.id, mode_override=mode, max_results=max_results)
+    return sync_inbox_for_user(
+        user.id,
+        mode_override=mode,
+        max_results=max_results,
+        client_secrets_header=x_smaran_client_secrets,
+    )
 
 
 @app.get("/api/emails", response_model=list[EmailRecord])
@@ -401,8 +437,9 @@ def get_digest(
     time_window: str = Query(default="all"),
     refresh: bool = Query(default=False),
     user: UserPublic = Depends(get_current_user),
+    x_smaran_client_secrets: Optional[str] = Header(default=None),
 ):
-    cfg = database.get_user_settings_raw(user.id)
+    cfg = _merge_client_secrets(database.get_user_settings_raw(user.id), x_smaran_client_secrets)
     return generate_inbox_digest(
         user_id=user.id, time_window=time_window, force_refresh=refresh, user_cfg=cfg
     )
@@ -412,18 +449,23 @@ def get_digest(
 def regenerate_digest(
     time_window: str = Query(default="all"),
     user: UserPublic = Depends(get_current_user),
+    x_smaran_client_secrets: Optional[str] = Header(default=None),
 ):
-    cfg = database.get_user_settings_raw(user.id)
+    cfg = _merge_client_secrets(database.get_user_settings_raw(user.id), x_smaran_client_secrets)
     return generate_inbox_digest(
         user_id=user.id, time_window=time_window, force_refresh=True, user_cfg=cfg
     )
 
 
 @app.post("/api/chat", response_model=ChatResponse)
-def chat(request: ChatRequest, user: UserPublic = Depends(get_current_user)):
+def chat(
+    request: ChatRequest,
+    user: UserPublic = Depends(get_current_user),
+    x_smaran_client_secrets: Optional[str] = Header(default=None),
+):
     if not request.message.strip():
         raise HTTPException(status_code=400, detail="Message cannot be empty")
-    cfg = database.get_user_settings_raw(user.id)
+    cfg = _merge_client_secrets(database.get_user_settings_raw(user.id), x_smaran_client_secrets)
     return run_chat_turn(user.id, request.message, request.history, user_cfg=cfg)
 
 
@@ -455,7 +497,11 @@ def update_draft(
 
 
 @app.post("/api/drafts/{draft_id}/confirm-send")
-def confirm_send_draft(draft_id: str, user: UserPublic = Depends(get_current_user)):
+def confirm_send_draft(
+    draft_id: str,
+    user: UserPublic = Depends(get_current_user),
+    x_smaran_client_secrets: Optional[str] = Header(default=None),
+):
     draft = database.get_draft_by_id(user.id, draft_id)
     if not draft:
         raise HTTPException(status_code=404, detail="Draft not found")
@@ -464,7 +510,7 @@ def confirm_send_draft(draft_id: str, user: UserPublic = Depends(get_current_use
     if draft.status == "discarded":
         raise HTTPException(status_code=400, detail="Cannot send a discarded draft")
 
-    cfg = database.get_user_settings_raw(user.id)
+    cfg = _merge_client_secrets(database.get_user_settings_raw(user.id), x_smaran_client_secrets)
     connector = _get_user_connector(user.id, cfg)
     send_result = connector.send_email(draft.to_email, draft.subject, draft.body)
     updated = database.update_draft(user.id, draft_id, status="sent")
@@ -484,14 +530,22 @@ def discard_draft(draft_id: str, user: UserPublic = Depends(get_current_user)):
 # ------------------------------------------------------------------------------
 
 @app.get("/api/auth/gmail/url")
-def gmail_auth_url(user: UserPublic = Depends(get_current_user)):
-    cfg = database.get_user_settings_raw(user.id)
+def gmail_auth_url(
+    user: UserPublic = Depends(get_current_user),
+    x_smaran_client_secrets: Optional[str] = Header(default=None),
+):
+    cfg = _merge_client_secrets(database.get_user_settings_raw(user.id), x_smaran_client_secrets)
     gc = _build_gmail_connector(user.id, cfg)
     if not gc.is_configured():
         raise HTTPException(
             status_code=400,
             detail="Add your Gmail Client ID and Client Secret in Mail Settings first.",
         )
+    _pending_oauth_secrets[user.id] = (
+        cfg.get("gmail_client_id", ""),
+        cfg.get("gmail_client_secret", ""),
+        time.time() + 300,
+    )
     return {"url": gc.get_authorization_url(state=user.id)}
 
 
@@ -500,6 +554,10 @@ def gmail_auth_callback(code: str = Query(...), state: str = Query(default="")):
     if not state:
         raise HTTPException(status_code=400, detail="Missing OAuth state.")
     cfg = database.get_user_settings_raw(state)
+    pending = _pending_oauth_secrets.pop(state, None)
+    if pending and pending[2] > time.time():
+        cfg["gmail_client_id"] = pending[0] or cfg.get("gmail_client_id", "")
+        cfg["gmail_client_secret"] = pending[1]
     gc = _build_gmail_connector(state, cfg)
     try:
         token_json = gc.exchange_code(code)

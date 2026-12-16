@@ -108,7 +108,7 @@ def test_per_user_settings_dedup_digest_and_chat_draft():
         assert sync_res["inserted"] == 0
         assert sync_res["skipped_duplicates"] == 13
 
-        # Dashboard-configured mail/LLM settings mask secrets
+        # Dashboard-configured mail/LLM preferences (secrets stay client-side only, never in DB)
         put_res = client.put(
             "/api/settings",
             headers=hdrs,
@@ -124,7 +124,7 @@ def test_per_user_settings_dedup_digest_and_chat_draft():
         )
         assert put_res.status_code == 200
         s = put_res.json()
-        assert s["has_mail_password"] is True
+        assert s["has_mail_password"] is False
         assert "app-password-secret" not in str(s)
         assert s["llm_provider"] == "ollama"
 

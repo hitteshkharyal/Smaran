@@ -108,6 +108,14 @@ def test_per_user_settings_dedup_digest_and_chat_draft():
         assert sync_res["inserted"] == 0
         assert sync_res["skipped_duplicates"] == 13
 
+        # Chat search + safe draft on demo emails
+        draft_res = client.post(
+            "/api/chat",
+            headers=hdrs,
+            json={"message": "Draft a reply to Dr. Elena Vance"},
+        ).json()
+        assert draft_res["draft"]["status"] == "draft"
+
         # Dashboard-configured mail/LLM preferences (secrets stay client-side only, never in DB)
         put_res = client.put(
             "/api/settings",
@@ -128,10 +136,5 @@ def test_per_user_settings_dedup_digest_and_chat_draft():
         assert "app-password-secret" not in str(s)
         assert s["llm_provider"] == "ollama"
 
-        # Chat search + safe draft
-        draft_res = client.post(
-            "/api/chat",
-            headers=hdrs,
-            json={"message": "Draft a reply to Dr. Elena Vance"},
-        ).json()
-        assert draft_res["draft"]["status"] == "draft"
+        # Switching away from demo mode clears seeded demo emails
+        assert len(client.get("/api/emails", headers=hdrs).json()) == 0

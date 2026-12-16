@@ -11,6 +11,7 @@ from app.config import settings
 from app.connectors import GmailConnector, ImapSmtpConnector, MockEmailConnector
 from app.models import (
     AdminResetPasswordBody,
+    AdminUpdateRoleBody,
     AuthResponse,
     ChatRequest,
     ChatResponse,
@@ -250,6 +251,22 @@ def admin_reset_password(body: AdminResetPasswordBody, admin: UserPublic = Depen
     if body.request_id:
         database.resolve_password_reset_request(body.request_id, admin.id)
     return {"status": "password_reset", "user_id": body.user_id}
+
+
+@app.patch("/api/admin/users/{user_id}/role", response_model=UserPublic)
+def admin_update_role(
+    user_id: str,
+    body: AdminUpdateRoleBody,
+    admin: UserPublic = Depends(require_admin),
+):
+    if body.role not in ("admin", "user"):
+        raise HTTPException(status_code=400, detail="Role must be 'admin' or 'user'.")
+    if user_id == admin.id and body.role != "admin" and database.count_admins() <= 1:
+        raise HTTPException(status_code=400, detail="Cannot demote the only remaining admin.")
+    updated = database.update_user_role(user_id, body.role)
+    if not updated:
+        raise HTTPException(status_code=404, detail="User not found.")
+    return updated
 
 
 # ------------------------------------------------------------------------------

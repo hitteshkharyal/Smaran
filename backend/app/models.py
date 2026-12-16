@@ -187,6 +187,10 @@ class AdminResetPasswordBody(BaseModel):
     request_id: Optional[str] = None
 
 
+class AdminUpdateRoleBody(BaseModel):
+    role: str  # "admin" | "user"
+
+
 class UserSettingsPublic(BaseModel):
     llm_provider: str = "fallback"  # "fallback" | "ollama" | "openai" | "gemini"
     ollama_base_url: str = "http://localhost:11434"

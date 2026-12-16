@@ -6,8 +6,10 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from app import database
 from app.config import settings
 from app.main import app
+from app.security import hash_password
 
 
 @pytest.fixture(autouse=True)
@@ -27,15 +29,23 @@ def _signup_and_headers(client: TestClient, name: str, email: str, password: str
     return {"Authorization": f"Bearer {data['token']}"}, data["user"]
 
 
-def test_auth_admin_password_reset_and_isolation():
+def test_auth_admin_password_reset_and_role_change():
     with TestClient(app) as client:
-        # First user becomes admin
-        admin_hdrs, admin_user = _signup_and_headers(client, "Admin User", "admin@example.com")
-        assert admin_user["role"] == "admin"
-
-        # Second user is standard user
+        # All normal signups default to 'user'
         user_hdrs, regular_user = _signup_and_headers(client, "Alice", "alice@example.com")
         assert regular_user["role"] == "user"
+
+        bob_hdrs, bob_user = _signup_and_headers(client, "Bob", "bob@example.com")
+        assert bob_user["role"] == "user"
+
+        # Seed single admin
+        database.create_user("Admin", "officialteamhkr@gmail.com", hash_password("hitesh@A24"), role="admin")
+        admin_login = client.post(
+            "/api/auth/login",
+            json={"email": "officialteamhkr@gmail.com", "password": "hitesh@A24"},
+        )
+        assert admin_login.status_code == 200
+        admin_hdrs = {"Authorization": f"Bearer {admin_login.json()['token']}"}
 
         # User requests password reset
         req_res = client.post(
@@ -59,6 +69,23 @@ def test_auth_admin_password_reset_and_isolation():
             json={"user_id": regular_user["id"], "new_password": "NewPassword99!", "request_id": req_id},
         )
         assert reset_res.status_code == 200
+
+        # Admin can change Bob's role to admin and back to user
+        promote_res = client.patch(
+            f"/api/admin/users/{bob_user['id']}/role",
+            headers=admin_hdrs,
+            json={"role": "admin"},
+        )
+        assert promote_res.status_code == 200
+        assert promote_res.json()["role"] == "admin"
+
+        demote_res = client.patch(
+            f"/api/admin/users/{bob_user['id']}/role",
+            headers=admin_hdrs,
+            json={"role": "user"},
+        )
+        assert demote_res.status_code == 200
+        assert demote_res.json()["role"] == "user"
 
         # Alice can log in with the new password
         login_res = client.post(

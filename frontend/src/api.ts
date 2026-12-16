@@ -86,6 +86,12 @@ export const api = {
       body: JSON.stringify({ user_id, new_password, request_id }),
     }),
 
+  adminUpdateUserRole: (user_id: string, role: 'admin' | 'user') =>
+    request<UserPublic>(`/api/admin/users/${user_id}/role`, {
+      method: 'PATCH',
+      body: JSON.stringify({ role }),
+    }),
+
   // Settings & Ollama
   getSettings: () => request<UserSettingsPublic>('/api/settings'),
 

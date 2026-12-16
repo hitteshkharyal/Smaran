@@ -84,7 +84,7 @@ export function AuthPage({
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {mode === 'signup'
-                  ? 'First registered account is automatically Admin.'
+                  ? 'Sign up to start your personal Smaran inbox workspace.'
                   : mode === 'login'
                   ? 'Sign in to access your Smaran dashboard.'
                   : 'Submit a request for an Admin to reset your password.'}

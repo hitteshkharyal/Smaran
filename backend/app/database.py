@@ -228,9 +228,8 @@ def create_user(name: str, email: str, password_hash: str, role: Optional[str] =
     now_iso = datetime.now(timezone.utc).isoformat()
     user_id = str(uuid.uuid4())
     normalized_email = email.strip().lower()
+    assigned_role = role if role in ("admin", "user") else "user"
     with get_conn() as conn:
-        count = conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]
-        assigned_role = role or ("admin" if count == 0 else "user")
         conn.execute(
             "INSERT INTO users (id, name, email, password_hash, role, created_at) VALUES (?, ?, ?, ?, ?, ?)",
             (user_id, name.strip(), normalized_email, password_hash, assigned_role, now_iso),
@@ -268,6 +267,22 @@ def update_user_password(user_id: str, new_password_hash: str) -> bool:
             "UPDATE users SET password_hash = ? WHERE id = ?", (new_password_hash, user_id)
         )
         return cur.rowcount > 0
+
+
+def update_user_role(user_id: str, role: str) -> Optional[UserPublic]:
+    if role not in ("admin", "user"):
+        return None
+    with get_conn() as conn:
+        cur = conn.execute("UPDATE users SET role = ? WHERE id = ?", (role, user_id))
+        if cur.rowcount == 0:
+            return None
+        row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+        return _row_to_user(row) if row else None
+
+
+def count_admins() -> int:
+    with get_conn() as conn:
+        return int(conn.execute("SELECT COUNT(*) AS c FROM users WHERE role = 'admin'").fetchone()["c"])
 
 
 def create_session(user_id: str, days: int = 7) -> str:

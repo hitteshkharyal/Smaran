@@ -53,6 +53,18 @@ export function AdminPanel({ open, onClose }: AdminPanelProps) {
     }
   };
 
+  const handleRoleChange = async (userId: string, role: 'admin' | 'user') => {
+    setError(null);
+    setNotice(null);
+    try {
+      const updated = await api.adminUpdateUserRole(userId, role);
+      setNotice(`Updated ${updated.email} role to ${updated.role}.`);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update role');
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
       <div className="max-h-[88vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100">
@@ -159,7 +171,15 @@ export function AdminPanel({ open, onClose }: AdminPanelProps) {
                       {u.role}
                     </span>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={u.role}
+                      onChange={(e) => handleRoleChange(u.id, e.target.value as 'admin' | 'user')}
+                      className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium dark:border-slate-700 dark:bg-slate-800"
+                    >
+                      <option value="user">user</option>
+                      <option value="admin">admin</option>
+                    </select>
                     <input
                       type="text"
                       placeholder="New password"

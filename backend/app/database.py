@@ -6,6 +6,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
+import psycopg
+from psycopg.rows import dict_row
+
 from app.config import settings
 from app.models import (
     ActionItem,
@@ -26,166 +29,192 @@ from app.models import (
 from app.security import decrypt_secret, encrypt_secret, generate_session_token
 
 
+def _is_postgres() -> bool:
+    url = (settings.database_url or "").strip().lower()
+    return url.startswith("postgresql://") or url.startswith("postgres://")
+
+
 def _db_path() -> str:
     path = Path(settings.database_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     return str(path)
 
 
+class _CompatConn:
+    """Thin wrapper normalizing sqlite3 and psycopg connections (? placeholders + dict-like rows)."""
+
+    def __init__(self, raw_conn: Any, is_pg: bool) -> None:
+        self.raw = raw_conn
+        self.is_pg = is_pg
+
+    def _sql(self, sql: str) -> str:
+        return sql.replace("?", "%s") if self.is_pg else sql
+
+    def execute(self, sql: str, params: tuple | list = ()) -> Any:
+        q = self._sql(sql)
+        if self.is_pg:
+            cur = self.raw.cursor()
+            cur.execute(q, tuple(params))
+            return cur
+        return self.raw.execute(q, params)
+
+
 @contextmanager
-def get_conn() -> Iterator[sqlite3.Connection]:
-    conn = sqlite3.connect(_db_path(), check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    try:
-        yield conn
-        conn.commit()
-    finally:
-        conn.close()
+def get_conn() -> Iterator[_CompatConn]:
+    if _is_postgres():
+        raw = psycopg.connect(settings.database_url, row_factory=dict_row)
+        try:
+            yield _CompatConn(raw, is_pg=True)
+            raw.commit()
+        except Exception:
+            raw.rollback()
+            raise
+        finally:
+            raw.close()
+    else:
+        raw = sqlite3.connect(_db_path(), check_same_thread=False)
+        raw.row_factory = sqlite3.Row
+        raw.execute("PRAGMA foreign_keys = ON")
+        try:
+            yield _CompatConn(raw, is_pg=False)
+            raw.commit()
+        except Exception:
+            raw.rollback()
+            raise
+        finally:
+            raw.close()
+
+
+_DDL_STATEMENTS = [
+    """
+    CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        email TEXT UNIQUE NOT NULL,
+        password_hash TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'user',
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS sessions (
+        token TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        expires_at TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS user_settings (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        llm_provider TEXT NOT NULL DEFAULT 'fallback',
+        ollama_base_url TEXT NOT NULL DEFAULT 'http://localhost:11434',
+        ollama_model TEXT NOT NULL DEFAULT 'llama3.2',
+        openai_api_key_enc TEXT NOT NULL DEFAULT '',
+        openai_model TEXT NOT NULL DEFAULT 'gpt-4o-mini',
+        gemini_api_key_enc TEXT NOT NULL DEFAULT '',
+        gemini_model TEXT NOT NULL DEFAULT 'gemini-2.5-flash',
+        mail_provider TEXT NOT NULL DEFAULT 'demo',
+        imap_host TEXT NOT NULL DEFAULT '',
+        imap_port INTEGER NOT NULL DEFAULT 993,
+        smtp_host TEXT NOT NULL DEFAULT '',
+        smtp_port INTEGER NOT NULL DEFAULT 465,
+        mail_username TEXT NOT NULL DEFAULT '',
+        mail_password_enc TEXT NOT NULL DEFAULT '',
+        gmail_client_id TEXT NOT NULL DEFAULT '',
+        gmail_client_secret_enc TEXT NOT NULL DEFAULT '',
+        gmail_token_enc TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS password_reset_requests (
+        id TEXT PRIMARY KEY,
+        user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        email TEXT NOT NULL,
+        reason TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'pending',
+        created_at TEXT NOT NULL,
+        resolved_at TEXT,
+        resolved_by TEXT
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS emails (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        message_id TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        sender_name TEXT NOT NULL,
+        sender_email TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        body TEXT NOT NULL,
+        snippet TEXT NOT NULL,
+        received_at TEXT NOT NULL,
+        category TEXT NOT NULL,
+        priority TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        deadlines_json TEXT NOT NULL DEFAULT '[]',
+        amounts_json TEXT NOT NULL DEFAULT '[]',
+        key_entities_json TEXT NOT NULL DEFAULT '[]',
+        is_read INTEGER NOT NULL DEFAULT 0,
+        source TEXT NOT NULL DEFAULT 'demo',
+        created_at TEXT NOT NULL,
+        UNIQUE(user_id, message_id)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_emails_user ON emails(user_id)",
+    "CREATE INDEX IF NOT EXISTS idx_emails_thread ON emails(user_id, thread_id)",
+    "CREATE INDEX IF NOT EXISTS idx_emails_category ON emails(user_id, category)",
+    "CREATE INDEX IF NOT EXISTS idx_emails_received ON emails(user_id, received_at)",
+    """
+    CREATE TABLE IF NOT EXISTS action_items (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        email_id TEXT NOT NULL REFERENCES emails(id) ON DELETE CASCADE,
+        description TEXT NOT NULL,
+        due_date TEXT,
+        completed INTEGER NOT NULL DEFAULT 0
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_actions_user ON action_items(user_id)",
+    "CREATE INDEX IF NOT EXISTS idx_actions_email ON action_items(email_id)",
+    """
+    CREATE TABLE IF NOT EXISTS digest_reports (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        time_window TEXT NOT NULL,
+        generated_at TEXT NOT NULL,
+        report_json TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS drafts (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        email_id TEXT REFERENCES emails(id) ON DELETE SET NULL,
+        to_email TEXT NOT NULL,
+        to_name TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        body TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'draft',
+        created_at TEXT NOT NULL
+    )
+    """,
+]
 
 
 def init_db() -> None:
     with get_conn() as conn:
-        # Check if an older single-user emails table exists without user_id; if so, reset tables cleanly
-        cols = [r["name"] for r in conn.execute("PRAGMA table_info(emails)").fetchall()]
-        if cols and "user_id" not in cols:
-            conn.executescript(
-                """
-                DROP TABLE IF EXISTS drafts;
-                DROP TABLE IF EXISTS digest_reports;
-                DROP TABLE IF EXISTS action_items;
-                DROP TABLE IF EXISTS emails;
-                """
-            )
-
-        conn.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS users (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                email TEXT UNIQUE NOT NULL,
-                password_hash TEXT NOT NULL,
-                role TEXT NOT NULL DEFAULT 'user',
-                created_at TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS sessions (
-                token TEXT PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                expires_at TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-            );
-
-            CREATE TABLE IF NOT EXISTS user_settings (
-                user_id TEXT PRIMARY KEY,
-                llm_provider TEXT NOT NULL DEFAULT 'fallback',
-                ollama_base_url TEXT NOT NULL DEFAULT 'http://localhost:11434',
-                ollama_model TEXT NOT NULL DEFAULT 'llama3.2',
-                openai_api_key_enc TEXT NOT NULL DEFAULT '',
-                openai_model TEXT NOT NULL DEFAULT 'gpt-4o-mini',
-                gemini_api_key_enc TEXT NOT NULL DEFAULT '',
-                gemini_model TEXT NOT NULL DEFAULT 'gemini-2.5-flash',
-                mail_provider TEXT NOT NULL DEFAULT 'demo',
-                imap_host TEXT NOT NULL DEFAULT '',
-                imap_port INTEGER NOT NULL DEFAULT 993,
-                smtp_host TEXT NOT NULL DEFAULT '',
-                smtp_port INTEGER NOT NULL DEFAULT 465,
-                mail_username TEXT NOT NULL DEFAULT '',
-                mail_password_enc TEXT NOT NULL DEFAULT '',
-                gmail_client_id TEXT NOT NULL DEFAULT '',
-                gmail_client_secret_enc TEXT NOT NULL DEFAULT '',
-                gmail_token_enc TEXT NOT NULL DEFAULT '',
-                updated_at TEXT NOT NULL,
-                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-            );
-
-            CREATE TABLE IF NOT EXISTS password_reset_requests (
-                id TEXT PRIMARY KEY,
-                user_id TEXT,
-                email TEXT NOT NULL,
-                reason TEXT NOT NULL DEFAULT '',
-                status TEXT NOT NULL DEFAULT 'pending',
-                created_at TEXT NOT NULL,
-                resolved_at TEXT,
-                resolved_by TEXT,
-                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS emails (
-                id TEXT PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                message_id TEXT NOT NULL,
-                thread_id TEXT NOT NULL,
-                sender_name TEXT NOT NULL,
-                sender_email TEXT NOT NULL,
-                subject TEXT NOT NULL,
-                body TEXT NOT NULL,
-                snippet TEXT NOT NULL,
-                received_at TEXT NOT NULL,
-                category TEXT NOT NULL,
-                priority TEXT NOT NULL,
-                summary TEXT NOT NULL,
-                deadlines_json TEXT NOT NULL DEFAULT '[]',
-                amounts_json TEXT NOT NULL DEFAULT '[]',
-                key_entities_json TEXT NOT NULL DEFAULT '[]',
-                is_read INTEGER NOT NULL DEFAULT 0,
-                source TEXT NOT NULL DEFAULT 'demo',
-                created_at TEXT NOT NULL,
-                UNIQUE(user_id, message_id),
-                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_emails_user ON emails(user_id);
-            CREATE INDEX IF NOT EXISTS idx_emails_thread ON emails(user_id, thread_id);
-            CREATE INDEX IF NOT EXISTS idx_emails_category ON emails(user_id, category);
-            CREATE INDEX IF NOT EXISTS idx_emails_received ON emails(user_id, received_at);
-
-            CREATE TABLE IF NOT EXISTS action_items (
-                id TEXT PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                email_id TEXT NOT NULL,
-                description TEXT NOT NULL,
-                due_date TEXT,
-                completed INTEGER NOT NULL DEFAULT 0,
-                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-                FOREIGN KEY (email_id) REFERENCES emails(id) ON DELETE CASCADE
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_actions_user ON action_items(user_id);
-            CREATE INDEX IF NOT EXISTS idx_actions_email ON action_items(email_id);
-
-            CREATE TABLE IF NOT EXISTS digest_reports (
-                id TEXT PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                time_window TEXT NOT NULL,
-                generated_at TEXT NOT NULL,
-                report_json TEXT NOT NULL,
-                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-            );
-
-            CREATE TABLE IF NOT EXISTS drafts (
-                id TEXT PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                email_id TEXT,
-                to_email TEXT NOT NULL,
-                to_name TEXT NOT NULL,
-                subject TEXT NOT NULL,
-                body TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'draft',
-                created_at TEXT NOT NULL,
-                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-                FOREIGN KEY (email_id) REFERENCES emails(id) ON DELETE SET NULL
-            );
-            """
-        )
+        for stmt in _DDL_STATEMENTS:
+            conn.execute(stmt)
 
 
 # ------------------------------------------------------------------------------
 # Users, Sessions & Password Resets
 # ------------------------------------------------------------------------------
 
-def _row_to_user(row: sqlite3.Row) -> UserPublic:
+def _row_to_user(row: Any) -> UserPublic:
     return UserPublic(
         id=row["id"],
         name=row["name"],
@@ -214,7 +243,7 @@ def create_user(name: str, email: str, password_hash: str, role: Optional[str] =
         return _row_to_user(row)
 
 
-def get_user_row_by_email(email: str) -> Optional[sqlite3.Row]:
+def get_user_row_by_email(email: str) -> Optional[Any]:
     with get_conn() as conn:
         return conn.execute(
             "SELECT * FROM users WHERE email = ?", (email.strip().lower(),)
@@ -475,7 +504,7 @@ def save_user_gmail_token(user_id: str, token_json: str) -> None:
 # Scoped Emails, Action Items, Digests & Drafts
 # ------------------------------------------------------------------------------
 
-def _row_to_email(conn: sqlite3.Connection, row: sqlite3.Row) -> EmailRecord:
+def _row_to_email(conn: _CompatConn, row: Any) -> EmailRecord:
     action_rows = conn.execute(
         "SELECT id, email_id, description, due_date, completed FROM action_items WHERE email_id = ?",
         (row["id"],),

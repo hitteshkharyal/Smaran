@@ -13,6 +13,7 @@ from app.main import app
 @pytest.fixture(autouse=True)
 def isolated_db(tmp_path):
     db_file = tmp_path / "test_smart_mailer.db"
+    settings.database_url = ""
     settings.database_path = str(db_file)
     settings.email_mode = "demo"
     settings.llm_provider = "fallback"

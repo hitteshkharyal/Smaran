@@ -2,20 +2,16 @@ import base64
 import hashlib
 import hmac
 import secrets
-from pathlib import Path
 from cryptography.fernet import Fernet, InvalidToken
 
-from app.config import ROOT_DIR
-
-_KEY_FILE = ROOT_DIR / ".secret.key"
+from app.config import settings
 
 
 def _get_fernet() -> Fernet:
-    if _KEY_FILE.exists():
-        key = _KEY_FILE.read_bytes().strip()
-    else:
-        key = Fernet.generate_key()
-        _KEY_FILE.write_bytes(key)
+    """Derive a stable Fernet key from APP_ENCRYPTION_KEY or DATABASE_URL without requiring a .secret.key file."""
+    seed = settings.app_encryption_key or settings.database_url or "smaran-local-dev-encryption-seed"
+    digest = hashlib.sha256(seed.encode("utf-8")).digest()
+    key = base64.urlsafe_b64encode(digest)
     return Fernet(key)
 
 

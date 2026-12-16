@@ -542,6 +542,16 @@ def _row_to_email(conn: _CompatConn, row: Any) -> EmailRecord:
     )
 
 
+def delete_demo_emails_for_user(user_id: str) -> int:
+    """Remove seeded demo emails and cached digests when a user switches to real mail."""
+    with get_conn() as conn:
+        cur = conn.execute(
+            "DELETE FROM emails WHERE user_id = ? AND source = 'demo'", (user_id,)
+        )
+        conn.execute("DELETE FROM digest_reports WHERE user_id = ?", (user_id,))
+        return cur.rowcount
+
+
 def email_exists_by_message_id(user_id: str, message_id: str) -> Optional[EmailRecord]:
     with get_conn() as conn:
         row = conn.execute(

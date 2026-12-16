@@ -131,6 +131,8 @@ def sync_inbox_for_user(
 ) -> dict:
     cfg = _merge_client_secrets(database.get_user_settings_raw(user_id), client_secrets_header)
     connector = _get_user_connector(user_id, cfg, mode_override)
+    if connector.source_name() != "demo":
+        database.delete_demo_emails_for_user(user_id)
     raw_emails = connector.fetch_emails(max_results=max_results)
     inserted = 0
     skipped = 0
@@ -146,7 +148,7 @@ def sync_inbox_for_user(
         else:
             skipped += 1
 
-    if inserted > 0:
+    if inserted > 0 or connector.source_name() != "demo":
         generate_inbox_digest(user_id=user_id, time_window="all", force_refresh=True, user_cfg=cfg)
 
     total = len(database.list_emails(user_id=user_id))
@@ -307,7 +309,10 @@ def get_settings(user: UserPublic = Depends(get_current_user)):
 
 @app.put("/api/settings", response_model=UserSettingsPublic)
 def put_settings(body: UserSettingsUpdate, user: UserPublic = Depends(get_current_user)):
-    return database.update_user_settings(user.id, body)
+    updated = database.update_user_settings(user.id, body)
+    if body.mail_provider and body.mail_provider != "demo":
+        database.delete_demo_emails_for_user(user.id)
+    return updated
 
 
 @app.get("/api/ollama/status", response_model=OllamaStatus)

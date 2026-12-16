@@ -5,15 +5,29 @@ export interface ClientSecrets {
   gmail_client_secret?: string;
 }
 
-const SECRETS_KEY = 'smaran_client_secrets';
+const ACTIVE_USER_KEY = 'smaran_active_user_id';
 const MODE_KEY = 'smaran_secrets_session_only';
+
+function secretsKeyForUser(userId?: string | null): string {
+  const uid = userId || localStorage.getItem(ACTIVE_USER_KEY) || sessionStorage.getItem(ACTIVE_USER_KEY) || 'anon';
+  return `smaran_client_secrets_${uid}`;
+}
+
+export function setActiveSecretUser(userId: string | null): void {
+  if (userId) {
+    localStorage.setItem(ACTIVE_USER_KEY, userId);
+  } else {
+    localStorage.removeItem(ACTIVE_USER_KEY);
+  }
+}
 
 export function isSessionOnlyMode(): boolean {
   return localStorage.getItem(MODE_KEY) === 'true';
 }
 
-export function getClientSecrets(): ClientSecrets {
-  const raw = sessionStorage.getItem(SECRETS_KEY) || localStorage.getItem(SECRETS_KEY);
+export function getClientSecrets(userId?: string | null): ClientSecrets {
+  const key = secretsKeyForUser(userId);
+  const raw = sessionStorage.getItem(key) || localStorage.getItem(key);
   if (!raw) return {};
   try {
     return JSON.parse(raw) as ClientSecrets;
@@ -22,8 +36,13 @@ export function getClientSecrets(): ClientSecrets {
   }
 }
 
-export function saveClientSecrets(patch: ClientSecrets, sessionOnly: boolean): ClientSecrets {
-  const current = getClientSecrets();
+export function saveClientSecrets(
+  patch: ClientSecrets,
+  sessionOnly: boolean,
+  userId?: string | null,
+): ClientSecrets {
+  const key = secretsKeyForUser(userId);
+  const current = getClientSecrets(userId);
   const next: ClientSecrets = { ...current };
   (Object.keys(patch) as (keyof ClientSecrets)[]).forEach((k) => {
     const val = patch[k];
@@ -36,16 +55,17 @@ export function saveClientSecrets(patch: ClientSecrets, sessionOnly: boolean): C
   localStorage.setItem(MODE_KEY, sessionOnly ? 'true' : 'false');
   const serialized = JSON.stringify(next);
   if (sessionOnly) {
-    sessionStorage.setItem(SECRETS_KEY, serialized);
-    localStorage.removeItem(SECRETS_KEY);
+    sessionStorage.setItem(key, serialized);
+    localStorage.removeItem(key);
   } else {
-    localStorage.setItem(SECRETS_KEY, serialized);
-    sessionStorage.removeItem(SECRETS_KEY);
+    localStorage.setItem(key, serialized);
+    sessionStorage.removeItem(key);
   }
   return next;
 }
 
-export function clearClientSecrets(): void {
-  sessionStorage.removeItem(SECRETS_KEY);
-  localStorage.removeItem(SECRETS_KEY);
+export function clearClientSecrets(userId?: string | null): void {
+  const key = secretsKeyForUser(userId);
+  sessionStorage.removeItem(key);
+  localStorage.removeItem(key);
 }

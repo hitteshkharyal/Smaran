@@ -13,6 +13,7 @@ import {
   LogOut,
 } from 'lucide-react';
 import { api, getAuthToken, setAuthToken } from './api';
+import { setActiveSecretUser } from './utils/clientSecrets';
 import { AdminPanel } from './components/AdminPanel';
 import { AuthPage } from './components/AuthPage';
 import { ChatPanel, type UiChatMessage } from './components/ChatPanel';
@@ -96,6 +97,7 @@ export function App() {
     api
       .me()
       .then((u) => {
+        setActiveSecretUser(u.id);
         setUser(u);
         setView('dashboard');
       })
@@ -306,6 +308,7 @@ export function App() {
       // ignore
     }
     setAuthToken(null);
+    setActiveSecretUser(null);
     setUser(null);
     setChatMessages([]);
     setView('landing');
@@ -338,6 +341,7 @@ export function App() {
           onToggleTheme={toggleTheme}
           onBack={() => setView('landing')}
           onAuthenticated={(u) => {
+            setActiveSecretUser(u.id);
             setUser(u);
             setView('dashboard');
           }}

@@ -27,9 +27,12 @@ export function setAuthToken(token: string | null): void {
   else localStorage.removeItem(TOKEN_STORAGE_KEY);
 }
 
-async function request<T>(path: string, options?: RequestInit): Promise<T> {
+async function request<T>(
+  path: string,
+  options?: RequestInit & { secretScope?: 'none' | 'llm' | 'mail' | 'all' },
+): Promise<T> {
   const token = getAuthToken();
-  const secrets = getClientSecrets();
+  const scope = options?.secretScope ?? 'none';
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...((options?.headers as Record<string, string>) || {}),
@@ -37,8 +40,24 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   if (token) {
     headers.Authorization = `Bearer ${token}`;
   }
-  if (Object.keys(secrets).length > 0) {
-    headers['X-Smaran-Client-Secrets'] = JSON.stringify(secrets);
+  if (scope !== 'none') {
+    const all = getClientSecrets();
+    const scoped: Record<string, string> = {};
+    if ((scope === 'llm' || scope === 'all') && all.openai_api_key) {
+      scoped.openai_api_key = all.openai_api_key;
+    }
+    if ((scope === 'llm' || scope === 'all') && all.gemini_api_key) {
+      scoped.gemini_api_key = all.gemini_api_key;
+    }
+    if ((scope === 'mail' || scope === 'all') && all.mail_password) {
+      scoped.mail_password = all.mail_password;
+    }
+    if ((scope === 'mail' || scope === 'all') && all.gmail_client_secret) {
+      scoped.gmail_client_secret = all.gmail_client_secret;
+    }
+    if (Object.keys(scoped).length > 0) {
+      headers['X-Smaran-Client-Secrets'] = JSON.stringify(scoped);
+    }
   }
 
   const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
@@ -115,7 +134,7 @@ export const api = {
     }),
 
   // Inbox & AI
-  health: () => request<HealthStatus>('/api/health'),
+  health: () => request<HealthStatus>('/api/health', { secretScope: 'all' }),
 
   sync: (mode?: string) =>
     request<{
@@ -124,7 +143,10 @@ export const api = {
       inserted: number;
       skipped_duplicates: number;
       total_emails: number;
-    }>(`/api/sync${mode ? `?mode=${encodeURIComponent(mode)}` : ''}`, { method: 'POST' }),
+    }>(`/api/sync${mode ? `?mode=${encodeURIComponent(mode)}` : ''}`, {
+      method: 'POST',
+      secretScope: 'all',
+    }),
 
   getEmails: (params?: { category?: string; search?: string; priority?: string; time_window?: string }) => {
     const q = new URLSearchParams();
@@ -153,17 +175,20 @@ export const api = {
   getDigest: (timeWindow = 'all', refresh = false) =>
     request<InboxDigestReport>(
       `/api/digest?time_window=${encodeURIComponent(timeWindow)}&refresh=${refresh}`,
+      { secretScope: 'llm' },
     ),
 
   regenerateDigest: (timeWindow = 'all') =>
     request<InboxDigestReport>(`/api/digest/regenerate?time_window=${encodeURIComponent(timeWindow)}`, {
       method: 'POST',
+      secretScope: 'llm',
     }),
 
   chat: (message: string, history: { role: string; content: string }[]) =>
     request<ChatResponse>('/api/chat', {
       method: 'POST',
       body: JSON.stringify({ message, history }),
+      secretScope: 'llm',
     }),
 
   updateDraft: (draftId: string, subject: string, body: string) =>
@@ -175,7 +200,7 @@ export const api = {
   confirmSendDraft: (draftId: string) =>
     request<{ draft: DraftPreview; delivery: Record<string, unknown> }>(
       `/api/drafts/${draftId}/confirm-send`,
-      { method: 'POST' },
+      { method: 'POST', secretScope: 'mail' },
     ),
 
   discardDraft: (draftId: string) =>
@@ -183,5 +208,5 @@ export const api = {
       method: 'DELETE',
     }),
 
-  getGmailAuthUrl: () => request<{ url: string }>('/api/auth/gmail/url'),
+  getGmailAuthUrl: () => request<{ url: string }>('/api/auth/gmail/url', { secretScope: 'mail' }),
 };

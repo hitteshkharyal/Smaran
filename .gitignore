@@ -1,0 +1,10 @@
+.env
+.secret.key
+*.db
+*.sqlite
+gmail_token.json
+backend/.venv/
+__pycache__/
+.pytest_cache/
+frontend/node_modules/
+frontend/dist/

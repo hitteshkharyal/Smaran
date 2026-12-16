@@ -35,7 +35,9 @@ export function SettingsModal({ open, onClose, onOpenGuide, onSaved }: SettingsM
   const [llmProvider, setLlmProvider] = useState<'fallback' | 'ollama' | 'openai' | 'gemini'>('fallback');
   const [ollamaBaseUrl, setOllamaBaseUrl] = useState('http://localhost:11434');
   const [ollamaModel, setOllamaModel] = useState('llama3.2');
+  const [openaiModel, setOpenaiModel] = useState('gpt-4o-mini');
   const [openaiKey, setOpenaiKey] = useState('');
+  const [geminiModel, setGeminiModel] = useState('gemini-2.5-flash');
   const [geminiKey, setGeminiKey] = useState('');
 
   const [ollamaStatus, setOllamaStatus] = useState<OllamaStatus | null>(null);
@@ -58,6 +60,8 @@ export function SettingsModal({ open, onClose, onOpenGuide, onSaved }: SettingsM
       setLlmProvider(s.llm_provider);
       setOllamaBaseUrl(s.ollama_base_url || 'http://localhost:11434');
       setOllamaModel(s.ollama_model || 'llama3.2');
+      setOpenaiModel(s.openai_model || 'gpt-4o-mini');
+      setGeminiModel(s.gemini_model || 'gemini-2.5-flash');
       if (s.llm_provider === 'ollama') {
         api.getOllamaStatus(s.ollama_base_url).then(setOllamaStatus).catch(() => {});
       }
@@ -101,6 +105,8 @@ export function SettingsModal({ open, onClose, onOpenGuide, onSaved }: SettingsM
         llm_provider: llmProvider,
         ollama_base_url: ollamaBaseUrl,
         ollama_model: ollamaModel,
+        openai_model: openaiModel || 'gpt-4o-mini',
+        gemini_model: geminiModel || 'gemini-2.5-flash',
         ...(openaiKey ? { openai_api_key: openaiKey } : {}),
         ...(geminiKey ? { gemini_api_key: geminiKey } : {}),
       });
@@ -401,32 +407,62 @@ export function SettingsModal({ open, onClose, onOpenGuide, onSaved }: SettingsM
             )}
 
             {llmProvider === 'openai' && (
-              <div>
-                <label className="text-xs font-medium">
-                  OpenAI API Key {settings?.has_openai_key ? '(Saved)' : ''}
-                </label>
-                <input
-                  type="password"
-                  value={openaiKey}
-                  onChange={(e) => setOpenaiKey(e.target.value)}
-                  placeholder={settings?.has_openai_key ? '••••••••••••' : 'sk-...'}
-                  className="mt-1 h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs dark:border-slate-700 dark:bg-slate-800"
-                />
+              <div className="grid grid-cols-1 gap-3 rounded-xl bg-slate-50 p-3 sm:grid-cols-2 dark:bg-slate-800/60">
+                <div>
+                  <label className="text-xs font-medium">OpenAI Model (editable)</label>
+                  <input
+                    type="text"
+                    value={openaiModel}
+                    onChange={(e) => setOpenaiModel(e.target.value)}
+                    placeholder="gpt-4o-mini"
+                    className="mt-1 h-9 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs dark:border-slate-700 dark:bg-slate-900"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                    Default: <code>gpt-4o-mini</code> (you can change to any OpenAI model).
+                  </p>
+                </div>
+                <div>
+                  <label className="text-xs font-medium">
+                    OpenAI API Key {settings?.has_openai_key ? '(Saved)' : ''}
+                  </label>
+                  <input
+                    type="password"
+                    value={openaiKey}
+                    onChange={(e) => setOpenaiKey(e.target.value)}
+                    placeholder={settings?.has_openai_key ? '•••••••••••• (leave blank to keep)' : 'sk-...'}
+                    className="mt-1 h-9 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs dark:border-slate-700 dark:bg-slate-900"
+                  />
+                </div>
               </div>
             )}
 
             {llmProvider === 'gemini' && (
-              <div>
-                <label className="text-xs font-medium">
-                  Gemini API Key {settings?.has_gemini_key ? '(Saved)' : ''}
-                </label>
-                <input
-                  type="password"
-                  value={geminiKey}
-                  onChange={(e) => setGeminiKey(e.target.value)}
-                  placeholder={settings?.has_gemini_key ? '••••••••••••' : 'AIza...'}
-                  className="mt-1 h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs dark:border-slate-700 dark:bg-slate-800"
-                />
+              <div className="grid grid-cols-1 gap-3 rounded-xl bg-slate-50 p-3 sm:grid-cols-2 dark:bg-slate-800/60">
+                <div>
+                  <label className="text-xs font-medium">Gemini Model (editable)</label>
+                  <input
+                    type="text"
+                    value={geminiModel}
+                    onChange={(e) => setGeminiModel(e.target.value)}
+                    placeholder="gemini-2.5-flash"
+                    className="mt-1 h-9 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs dark:border-slate-700 dark:bg-slate-900"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                    Default: <code>gemini-2.5-flash</code> (free tier available via Google AI Studio).
+                  </p>
+                </div>
+                <div>
+                  <label className="text-xs font-medium">
+                    Gemini API Key {settings?.has_gemini_key ? '(Saved)' : ''}
+                  </label>
+                  <input
+                    type="password"
+                    value={geminiKey}
+                    onChange={(e) => setGeminiKey(e.target.value)}
+                    placeholder={settings?.has_gemini_key ? '•••••••••••• (leave blank to keep)' : 'AIza...'}
+                    className="mt-1 h-9 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs dark:border-slate-700 dark:bg-slate-900"
+                  />
+                </div>
               </div>
             )}
           </div>
